@@ -18,8 +18,56 @@ def lines(file):
             return
         yield line
 
+SGR = re.compile(r'\033\[[0-9;:]*m')
+RESET = '\033[m'
+
 def color_pattern_in_string(pattern, string, foreground, background):
-    return re.sub(pattern, color_match_maker(foreground, background), string)
+    if not (foreground or background):
+        return string
+    if '\033[' not in string:
+        return re.sub(pattern, color_match_maker(foreground, background), string)
+
+    # Match against visible text so a match can cross a color change.
+    plain = SGR.sub('', string)
+    codes = {}
+    removed = 0
+    for code in SGR.finditer(string):
+        codes.setdefault(code.start() - removed, []).append(code.group())
+        removed += len(code.group())
+
+    starts = {}
+    ends = set()
+    for match in re.finditer(pattern, plain):
+        if match.group():
+            starts[match.start()] = color_prefix(match.group(), foreground, background)
+            ends.add(match.end())
+    if not starts:
+        return string
+
+    result = []
+    previous = []
+    overlay = ''
+    last = 0
+    for pos in sorted(ends.union(starts, codes)):
+        result.append(plain[last:pos])
+        # End the old match before processing changes or a new match here.
+        if pos in ends:
+            result.append(RESET)
+            result.extend(previous)
+            overlay = ''
+        for code in codes.get(pos, ()):
+            result.append(code)
+            if code in (RESET, '\033[0m'):
+                previous = []
+            else:
+                previous.append(code)
+        if pos in starts:
+            overlay = starts[pos]
+        if overlay:
+            result.append(overlay)
+        last = pos
+    result.append(plain[last:])
+    return ''.join(result)
 
 def color_match_maker(foreground, background):
     def color_match(match):
@@ -29,6 +77,9 @@ def color_match_maker(foreground, background):
 def color(string, foreground, background):
     if not string or not (foreground or background):
         return string
+    return color_prefix(string, foreground, background) + string + RESET
+
+def color_prefix(string, foreground, background):
     fore_color, back_color = "", ""
     r, g, b = rgbFrom216Color(int(md5(string.encode('utf-8', 'ignore')).hexdigest(), 16) % 216)
     br, bg, bb = 5 - r, 5 - g, 5 - b
@@ -36,10 +87,10 @@ def color(string, foreground, background):
         fore_color = "\033[38;5;%dm" % (rgbTo216Color(r, g, b) + 16)
     if background:
         back_color = "\033[48;5;%dm" % (rgbTo216Color(br, bg, bb) + 16)
-    return "%s%s%s\033[m" % (fore_color, back_color, string)
+    return fore_color + back_color
 
 def rgbFrom216Color(color):
-    return color / 36, color / 6 % 6, color % 6
+    return color // 36, color // 6 % 6, color % 6
 
 def rgbTo216Color(r, g, b):
     return r * 36 + g * 6 + b
